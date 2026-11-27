@@ -15,7 +15,7 @@ async function main() {
   await approveSalesOrder(orderA.id, admin.id);
   const invoice = await issueInvoice(orderA.id, new Date("2026-11-03T09:00:00.000Z"));
   await recordDispatch(invoice.id, "BENCHMARK-DISPATCH-A", admin.id, new Date("2026-11-03T10:00:00.000Z"));
-  const payment = await recordPayment({ customerId: retailer.id, invoiceId: invoice.id, amountPaisa: 400000n, receivedAt: new Date("2026-11-04T09:00:00.000Z"), method: "BANK_TRANSFER" });
+  const payment = await recordPayment({ customerId: retailer.id, invoiceId: invoice.id, actorId: admin.id, amountPaisa: 400000n, receivedAt: new Date("2026-11-04T09:00:00.000Z"), method: "BANK_TRANSFER" });
 
   const orderB = await submitSalesOrder({ orderNumber: "BENCHMARK-ORDER-DISTRIBUTOR-B", customerId: distributor.id, salesmanId: salesB.id, lines: [{ productId: product.id, quantity: 120 }] });
   let shortage = "No shortage";

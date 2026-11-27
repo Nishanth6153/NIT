@@ -1,0 +1,11 @@
+ALTER TABLE "Invoice" ADD COLUMN "customerGstin" TEXT;
+ALTER TABLE "InventoryItem" ADD COLUMN "reorderLevelBase" DECIMAL(20,6) NOT NULL DEFAULT 0;
+ALTER TABLE "Customer" ADD COLUMN "code" TEXT;
+UPDATE "Customer" SET "code" = 'CUSTOMER-' || "id" WHERE "code" IS NULL;
+ALTER TABLE "Customer" ALTER COLUMN "code" SET NOT NULL;
+ALTER TABLE "Supplier" ADD COLUMN "code" TEXT;
+UPDATE "Supplier" SET "code" = 'SUPPLIER-' || "id" WHERE "code" IS NULL;
+ALTER TABLE "Supplier" ALTER COLUMN "code" SET NOT NULL;
+CREATE UNIQUE INDEX "Customer_code_key" ON "Customer"("code");
+CREATE UNIQUE INDEX "Supplier_code_key" ON "Supplier"("code");
+CREATE UNIQUE INDEX "StockAdjustmentLine_adjustmentId_inventoryItemId_key" ON "StockAdjustmentLine"("adjustmentId", "inventoryItemId");

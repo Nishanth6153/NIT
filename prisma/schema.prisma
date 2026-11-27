@@ -127,6 +127,7 @@ model InventoryItem {
   baseUnit  String
   productId String?       @unique
   active    Boolean       @default(true)
+  reorderLevelBase Decimal @default(0) @db.Decimal(20, 6)
   createdAt DateTime      @default(now())
   updatedAt DateTime      @updatedAt
 
@@ -330,6 +331,7 @@ model Invoice {
   financialYear    String
   salesOrderId     String    @unique
   customerId       String
+  customerGstin    String?
   placeOfSupply    String
   taxablePaisa     BigInt
   cgstPaisa        BigInt    @default(0)

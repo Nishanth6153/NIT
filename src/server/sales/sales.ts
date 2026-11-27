@@ -2,9 +2,9 @@ import { OrderStatus, Prisma, PrismaClient } from "@prisma/client";
 import { prisma } from "../db/prisma";
 import { postStockMovementInTransaction } from "../inventory/stock-ledger";
 import { calculateTaxPaisa, financialYearAt, splitTaxPaisa } from "../../domain/sales/tax";
+import { writeAuditEvent } from "../audit/write";
 
 const COMPANY_STATE = process.env.COMPANY_STATE ?? "Tamil Nadu";
-const money = (paisa: bigint) => BigInt(paisa);
 
 export interface NewOrder {
   orderNumber: string;
@@ -17,18 +17,22 @@ export async function submitSalesOrder(input: NewOrder, db: PrismaClient = prism
   if (!input.lines.length) throw new Error("An order must contain at least one product");
   if (input.lines.some((line) => !Number.isSafeInteger(line.quantity) || line.quantity <= 0)) throw new Error("Packet quantities must be positive whole numbers");
   if (new Set(input.lines.map((line) => line.productId)).size !== input.lines.length) throw new Error("Combine duplicate product lines before submitting the order");
-  return db.salesOrder.create({
-    data: {
-      orderNumber: input.orderNumber,
-      customerId: input.customerId,
-      salesmanId: input.salesmanId,
-      status: OrderStatus.SUBMITTED,
-      lines: { create: await Promise.all(input.lines.map(async (line) => {
-        const product = await db.product.findUniqueOrThrow({ where: { id: line.productId } });
-        return { productId: product.id, quantity: line.quantity, unitPricePaisa: line.unitPricePaisa ?? product.sellingPricePaisa };
-      })) },
-    },
-    include: { customer: true, lines: { include: { product: true } } },
+  return db.$transaction(async (tx) => {
+    const order = await tx.salesOrder.create({
+      data: {
+        orderNumber: input.orderNumber,
+        customerId: input.customerId,
+        salesmanId: input.salesmanId,
+        status: OrderStatus.SUBMITTED,
+        lines: { create: await Promise.all(input.lines.map(async (line) => {
+          const product = await tx.product.findUniqueOrThrow({ where: { id: line.productId } });
+          return { productId: product.id, quantity: line.quantity, unitPricePaisa: line.unitPricePaisa ?? product.sellingPricePaisa };
+        })) },
+      },
+      include: { customer: true, lines: { include: { product: true } } },
+    });
+    await writeAuditEvent(tx, { entityType: "SalesOrder", entityId: order.id, action: "SUBMITTED", actorId: input.salesmanId, afterData: { orderNumber: order.orderNumber, customerId: order.customerId, status: order.status } });
+    return order;
   });
 }
 
@@ -61,15 +65,21 @@ export async function approveSalesOrder(orderId: string, approverId: string, adj
       const available = onHand.sub(reservedQty);
       if (available.lt(line.quantity)) throw new Error(`Insufficient stock for ${line.product.name}: requested ${line.quantity}, available ${available.toString()}`);
     }
-    return tx.salesOrder.update({ where: { id: order.id }, data: { status: OrderStatus.APPROVED, approverId, approvedAt: new Date() } });
+    const approved = await tx.salesOrder.update({ where: { id: order.id }, data: { status: OrderStatus.APPROVED, approverId, approvedAt: new Date() } });
+    await writeAuditEvent(tx, { entityType: "SalesOrder", entityId: order.id, action: "APPROVED", actorId: approverId, beforeData: { status: OrderStatus.SUBMITTED }, afterData: { status: OrderStatus.APPROVED, lines: order.lines.map((line) => ({ productId: line.productId, quantity: line.quantity.toString(), unitPricePaisa: line.unitPricePaisa.toString() })) } });
+    return approved;
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 }
 
 export async function rejectSalesOrder(orderId: string, approverId: string, reason: string, db: PrismaClient = prisma) {
   if (!reason.trim()) throw new Error("A rejection reason is required");
-  const order = await db.salesOrder.findUniqueOrThrow({ where: { id: orderId } });
-  if (order.status !== OrderStatus.SUBMITTED) throw new Error("Only submitted orders can be rejected");
-  return db.salesOrder.update({ where: { id: orderId }, data: { status: OrderStatus.REJECTED, approverId, rejectedAt: new Date(), statusNote: reason } });
+  return db.$transaction(async (tx) => {
+    const order = await tx.salesOrder.findUniqueOrThrow({ where: { id: orderId } });
+    if (order.status !== OrderStatus.SUBMITTED) throw new Error("Only submitted orders can be rejected");
+    const rejected = await tx.salesOrder.update({ where: { id: orderId }, data: { status: OrderStatus.REJECTED, approverId, rejectedAt: new Date(), statusNote: reason } });
+    await writeAuditEvent(tx, { entityType: "SalesOrder", entityId: orderId, action: "REJECTED", actorId: approverId, beforeData: { status: order.status }, afterData: { status: rejected.status, reason } });
+    return rejected;
+  });
 }
 
 export async function issueInvoice(orderId: string, issuedAt = new Date(), db: PrismaClient = prisma) {
@@ -95,7 +105,7 @@ export async function issueInvoice(orderId: string, issuedAt = new Date(), db: P
     }, { cgstPaisa: 0n, sgstPaisa: 0n, igstPaisa: 0n });
     const invoice = await tx.invoice.create({
       data: {
-        invoiceNumber, financialYear, salesOrderId: order.id, customerId: order.customerId,
+        invoiceNumber, financialYear, salesOrderId: order.id, customerId: order.customerId, customerGstin: order.customer.gstin,
         placeOfSupply: order.customer.state, taxablePaisa, ...taxSplit,
         totalPaisa: taxablePaisa + tax, issuedAt,
         lines: { create: lineAmounts.map(({ line, taxable }) => ({
@@ -106,6 +116,7 @@ export async function issueInvoice(orderId: string, issuedAt = new Date(), db: P
       }, include: { lines: true },
     });
     await tx.salesOrder.update({ where: { id: order.id }, data: { status: OrderStatus.INVOICED } });
+    await writeAuditEvent(tx, { entityType: "Invoice", entityId: invoice.id, action: "ISSUED", actorId: order.approverId ?? order.salesmanId, afterData: { invoiceNumber, salesOrderId: order.id, totalPaisa: invoice.totalPaisa.toString() } });
     return invoice;
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 }
@@ -133,11 +144,12 @@ export async function recordDispatch(invoiceId: string, dispatchNumber: string, 
     if (dispatchedPackets.gte(expectedPackets)) {
       await tx.salesOrder.update({ where: { id: invoice.salesOrderId }, data: { status: OrderStatus.DISPATCHED } });
     }
+    await writeAuditEvent(tx, { entityType: "Dispatch", entityId: dispatch.id, action: "POSTED", actorId, afterData: { dispatchNumber, invoiceId, lines: lines.map((line) => ({ inventoryItemId: line.inventoryItemId, quantityBase: line.quantityBase.toString() })) } });
     return { ...dispatch, lines };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 }
 
-export async function recordPayment(input: { customerId: string; invoiceId: string; amountPaisa: bigint; receivedAt?: Date; method?: string; reference?: string }, db: PrismaClient = prisma) {
+export async function recordPayment(input: { customerId: string; invoiceId: string; actorId: string; amountPaisa: bigint; receivedAt?: Date; method?: string; reference?: string }, db: PrismaClient = prisma) {
   if (input.amountPaisa <= 0n) throw new Error("Payment must be a positive amount");
   return db.$transaction(async (tx) => {
     const invoice = await tx.invoice.findUnique({ where: { id: input.invoiceId }, include: { allocations: true } });
@@ -146,6 +158,7 @@ export async function recordPayment(input: { customerId: string; invoiceId: stri
     const outstanding = invoice.totalPaisa - paid;
     if (input.amountPaisa > outstanding) throw new Error(`Payment exceeds outstanding balance of ${outstanding} paisa`);
     const payment = await tx.payment.create({ data: { customerId: input.customerId, amountPaisa: input.amountPaisa, receivedAt: input.receivedAt, method: input.method, reference: input.reference, allocations: { create: [{ invoiceId: input.invoiceId, amountPaisa: input.amountPaisa }] } }, include: { allocations: true } });
+    await writeAuditEvent(tx, { entityType: "Payment", entityId: payment.id, action: "RECORDED", actorId: input.actorId, afterData: { customerId: input.customerId, invoiceId: input.invoiceId, amountPaisa: input.amountPaisa.toString() } });
     return { payment, outstandingPaisa: outstanding - input.amountPaisa };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 }

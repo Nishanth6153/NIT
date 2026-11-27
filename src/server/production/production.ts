@@ -2,6 +2,7 @@ import { Prisma, PrismaClient } from "@prisma/client";
 import { prisma } from "../db/prisma";
 import { postStockMovementInTransaction } from "../inventory/stock-ledger";
 import { calculateVariance } from "../../domain/production/variance";
+import { writeAuditEvent } from "../audit/write";
 
 export interface PurchaseReceiptInput {
   number: string;
@@ -12,6 +13,7 @@ export interface PurchaseReceiptInput {
 }
 
 export async function receivePurchase(input: PurchaseReceiptInput, db: PrismaClient = prisma) {
+  if (!input.lines.length || input.lines.some((line) => new Prisma.Decimal(line.quantityBase).lte(0) || new Prisma.Decimal(line.baseUnitsPerPurchaseUnit).lte(0) || line.unitRatePaisa < 0n)) throw new Error("Purchase quantities, unit conversions and rates must be valid positive values");
   return db.$transaction(async (tx) => {
     const existing = await tx.purchase.findUnique({ where: { documentNumber: input.number }, include: { lines: true } });
     if (existing?.status === "RECEIVED") return existing;
@@ -44,6 +46,7 @@ export async function receivePurchase(input: PurchaseReceiptInput, db: PrismaCli
         unitCostPaisaPerBase: new Prisma.Decimal(line.unitRatePaisa.toString()).div(line.baseUnitsPerPurchaseUnit).toString(),
       });
     }
+    await writeAuditEvent(tx, { entityType: "Purchase", entityId: purchase.id, action: "RECEIVED", actorId: input.actorId, afterData: { documentNumber: purchase.documentNumber, lines: purchase.lines.map((line) => ({ inventoryItemId: line.inventoryItemId, quantityBase: line.quantityBase.toString() })) } });
     return purchase;
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 }
@@ -94,6 +97,9 @@ export async function postProductionRun(input: ProductionRunInput, db: PrismaCli
     if (!bom.product.inventoryItem) throw new Error("Product must have a finished-goods inventory item");
     const batchCount = new Prisma.Decimal(input.batchCount);
     if (batchCount.lte(0)) throw new Error("Batch count must be positive");
+    if (!Number.isSafeInteger(Number(input.actualGoodOutput)) || Number(input.actualGoodOutput) < 0) throw new Error("Good output must be a whole packet count");
+    if (Object.keys(input.actualMaterialUseBase).some((itemId) => !bom.lines.some((line) => line.inventoryItemId === itemId))) throw new Error("Material use contains an item that is not in the selected BOM");
+    if (input.overheads?.some((entry) => entry.amountPaisa < 0n)) throw new Error("Production overheads cannot be negative");
 
     const issueRows = bom.lines.map((line) => {
       const planned = line.quantityBase.mul(batchCount);
@@ -147,6 +153,7 @@ export async function postProductionRun(input: ProductionRunInput, db: PrismaCli
     const tolerance = new Prisma.Decimal(input.varianceTolerancePercent ?? "3");
     const consumptionVariance = issueRows.map(({ line, planned, actual }) => ({ item: line.inventoryItem.name, planned: planned.toString(), actual: actual.toString(), ...calculateVariance(planned.toString(), actual.toString(), tolerance.toString()) }));
     const yieldVariance = calculateVariance(expectedOutput.toString(), actualGood.toString(), tolerance.toString());
+    await writeAuditEvent(tx, { entityType: "ProductionRun", entityId: run.id, action: "POSTED", actorId: input.actorId, afterData: { runNumber: run.runNumber, plannedOutput: expectedOutput.toString(), actualGood: actualGood.toString(), yieldVariancePercent: yieldVariance.variancePercent, materialCostPaisa: materialCost.toString(), overheadCostPaisa: run.overheadCostPaisa.toString() } });
     return { ...run, expectedOutput: expectedOutput.toString(), actualGood: actualGood.toString(), yieldVariancePercent: yieldVariance.variancePercent, yieldFlagged: yieldVariance.flagged, consumptionVariance };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 }
