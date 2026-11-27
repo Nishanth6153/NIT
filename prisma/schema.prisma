@@ -1,0 +1,484 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  SALESMAN
+  ADMIN
+  PRODUCTION
+  AUDITOR
+  OWNER
+}
+
+enum CustomerKind {
+  RETAILER
+  DISTRIBUTOR
+}
+
+enum InventoryKind {
+  RAW_MATERIAL
+  PACKAGING
+  FINISHED_GOOD
+}
+
+enum OrderStatus {
+  SUBMITTED
+  APPROVED
+  REJECTED
+  INVOICED
+  DISPATCHED
+  CANCELLED
+}
+
+enum MovementKind {
+  OPENING_BALANCE
+  PURCHASE_RECEIPT
+  PRODUCTION_ISSUE
+  PRODUCTION_OUTPUT
+  DISPATCH
+  ADJUSTMENT
+  REVERSAL
+}
+
+enum ProductionRunStatus {
+  DRAFT
+  POSTED
+  REVERSED
+}
+
+enum PurchaseStatus {
+  DRAFT
+  RECEIVED
+  CANCELLED
+}
+
+model User {
+  id           String   @id @default(cuid())
+  name         String
+  email        String   @unique
+  passwordHash String
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  roles            UserRole[]
+  salesOrders      SalesOrder[]      @relation("OrderSalesman")
+  approvedOrders   SalesOrder[]      @relation("OrderApprover")
+  productionRuns   ProductionRun[]
+  createdPurchases Purchase[]        @relation("PurchaseCreator")
+  stockAdjustments StockAdjustment[]
+  movements        StockMovement[]
+  auditEvents      AuditEvent[]
+}
+
+model UserRole {
+  userId String
+  role   Role
+  user   User   @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@id([userId, role])
+}
+
+model Customer {
+  id        String       @id @default(cuid())
+  code      String       @unique
+  name      String
+  kind      CustomerKind
+  state     String
+  gstin     String?
+  address   String?
+  phone     String?
+  active    Boolean      @default(true)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  orders   SalesOrder[]
+  invoices Invoice[]
+  payments Payment[]
+}
+
+model Product {
+  id                String   @id @default(cuid())
+  sku               String   @unique
+  name              String
+  packSizeGrams     Int
+  hsnCode           String
+  gstRatePercent    Decimal  @db.Decimal(5, 2)
+  sellingPricePaisa BigInt
+  active            Boolean  @default(true)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  inventoryItem InventoryItem?
+  bomVersions   Bom[]
+  orderLines    SalesOrderLine[]
+  invoiceLines  InvoiceLine[]
+}
+
+model InventoryItem {
+  id        String        @id @default(cuid())
+  code      String        @unique
+  name      String
+  kind      InventoryKind
+  baseUnit  String
+  productId String?       @unique
+  active    Boolean       @default(true)
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+
+  product          Product?                  @relation(fields: [productId], references: [id], onDelete: Restrict)
+  unitConversions  UnitConversion[]
+  bomComponents    BomLine[]
+  purchaseLines    PurchaseLine[]
+  productionIssues ProductionMaterialIssue[]
+  productionOutput ProductionOutput[]
+  dispatchLines    DispatchLine[]
+  stockMovements   StockMovement[]
+  adjustmentLines  StockAdjustmentLine[]
+
+  @@index([kind, active])
+}
+
+model UnitConversion {
+  id              String        @id @default(cuid())
+  inventoryItemId String
+  fromUnit        String
+  toBaseFactor    Decimal       @db.Decimal(20, 8)
+  inventoryItem   InventoryItem @relation(fields: [inventoryItemId], references: [id], onDelete: Restrict)
+
+  @@unique([inventoryItemId, fromUnit])
+}
+
+model Supplier {
+  id        String   @id @default(cuid())
+  code      String   @unique
+  name      String
+  gstin     String?
+  state     String?
+  phone     String?
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  purchases Purchase[]
+}
+
+model Purchase {
+  id             String         @id @default(cuid())
+  supplierId     String
+  documentNumber String?        @unique
+  purchasedAt    DateTime
+  status         PurchaseStatus @default(DRAFT)
+  createdById    String
+  createdAt      DateTime       @default(now())
+  receivedAt     DateTime?
+
+  supplier  Supplier       @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  lines     PurchaseLine[]
+  createdBy User           @relation("PurchaseCreator", fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([purchasedAt, status])
+}
+
+model PurchaseLine {
+  id                       String  @id @default(cuid())
+  purchaseId               String
+  inventoryItemId          String
+  quantityBase             Decimal @db.Decimal(20, 6)
+  purchaseUnit             String
+  baseUnitsPerPurchaseUnit Decimal @db.Decimal(20, 8)
+  unitRatePaisa            BigInt
+
+  purchase      Purchase        @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+  inventoryItem InventoryItem   @relation(fields: [inventoryItemId], references: [id], onDelete: Restrict)
+  movements     StockMovement[]
+}
+
+model Bom {
+  id             String    @id @default(cuid())
+  productId      String
+  version        Int
+  expectedOutput Decimal   @db.Decimal(20, 6)
+  outputUnit     String    @default("packet")
+  effectiveFrom  DateTime  @default(now())
+  effectiveTo    DateTime?
+  active         Boolean   @default(true)
+  createdAt      DateTime  @default(now())
+
+  product Product         @relation(fields: [productId], references: [id], onDelete: Restrict)
+  lines   BomLine[]
+  runs    ProductionRun[]
+
+  @@unique([productId, version])
+}
+
+model BomLine {
+  id              String  @id @default(cuid())
+  bomId           String
+  inventoryItemId String
+  quantityBase    Decimal @db.Decimal(20, 6)
+  unit            String
+
+  bom           Bom           @relation(fields: [bomId], references: [id], onDelete: Restrict)
+  inventoryItem InventoryItem @relation(fields: [inventoryItemId], references: [id], onDelete: Restrict)
+
+  @@unique([bomId, inventoryItemId])
+}
+
+model ProductionRun {
+  id                 String              @id @default(cuid())
+  runNumber          String              @unique
+  bomId              String
+  status             ProductionRunStatus @default(DRAFT)
+  plannedOutput      Decimal             @db.Decimal(20, 6)
+  actualGood         Decimal             @db.Decimal(20, 6)
+  materialCostPaisa  BigInt              @default(0)
+  overheadCostPaisa  BigInt              @default(0)
+  costPerPacketPaisa Decimal?            @db.Decimal(20, 6)
+  createdById        String
+  runAt              DateTime
+  postedAt           DateTime?
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+
+  bom       Bom                       @relation(fields: [bomId], references: [id], onDelete: Restrict)
+  createdBy User                      @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  issues    ProductionMaterialIssue[]
+  outputs   ProductionOutput[]
+  overheads ProductionOverhead[]
+  movements StockMovement[]
+}
+
+model ProductionMaterialIssue {
+  id              String  @id @default(cuid())
+  productionRunId String
+  inventoryItemId String
+  plannedBase     Decimal @db.Decimal(20, 6)
+  actualBase      Decimal @db.Decimal(20, 6)
+  wastageBase     Decimal @default(0) @db.Decimal(20, 6)
+  unit            String
+
+  productionRun ProductionRun   @relation(fields: [productionRunId], references: [id], onDelete: Restrict)
+  inventoryItem InventoryItem   @relation(fields: [inventoryItemId], references: [id], onDelete: Restrict)
+  movements     StockMovement[]
+
+  @@unique([productionRunId, inventoryItemId])
+}
+
+model ProductionOutput {
+  id               String  @id @default(cuid())
+  productionRunId  String
+  inventoryItemId  String
+  goodQuantityBase Decimal @db.Decimal(20, 6)
+  damagedQuantity  Decimal @default(0) @db.Decimal(20, 6)
+
+  productionRun ProductionRun   @relation(fields: [productionRunId], references: [id], onDelete: Restrict)
+  inventoryItem InventoryItem   @relation(fields: [inventoryItemId], references: [id], onDelete: Restrict)
+  movements     StockMovement[]
+}
+
+model ProductionOverhead {
+  id              String  @id @default(cuid())
+  productionRunId String
+  category        String
+  amountPaisa     BigInt
+  note            String?
+
+  productionRun ProductionRun @relation(fields: [productionRunId], references: [id], onDelete: Restrict)
+}
+
+model SalesOrder {
+  id          String      @id @default(cuid())
+  orderNumber String      @unique
+  customerId  String
+  salesmanId  String
+  approverId  String?
+  status      OrderStatus @default(SUBMITTED)
+  submittedAt DateTime    @default(now())
+  approvedAt  DateTime?
+  rejectedAt  DateTime?
+  statusNote  String?
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  customer Customer         @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  salesman User             @relation("OrderSalesman", fields: [salesmanId], references: [id], onDelete: Restrict)
+  approver User?            @relation("OrderApprover", fields: [approverId], references: [id], onDelete: Restrict)
+  lines    SalesOrderLine[]
+  invoice  Invoice?
+
+  @@index([status, submittedAt])
+}
+
+model SalesOrderLine {
+  id             String  @id @default(cuid())
+  salesOrderId   String
+  productId      String
+  quantity       Decimal @db.Decimal(20, 6)
+  unitPricePaisa BigInt
+
+  salesOrder SalesOrder @relation(fields: [salesOrderId], references: [id], onDelete: Restrict)
+  product    Product    @relation(fields: [productId], references: [id], onDelete: Restrict)
+}
+
+model Invoice {
+  id               String    @id @default(cuid())
+  invoiceNumber    String    @unique
+  financialYear    String
+  salesOrderId     String    @unique
+  customerId       String
+  placeOfSupply    String
+  taxablePaisa     BigInt
+  cgstPaisa        BigInt    @default(0)
+  sgstPaisa        BigInt    @default(0)
+  igstPaisa        BigInt    @default(0)
+  totalPaisa       BigInt
+  issuedAt         DateTime  @default(now())
+  cancelledAt      DateTime?
+  creditNoteNumber String?
+
+  salesOrder  SalesOrder          @relation(fields: [salesOrderId], references: [id], onDelete: Restrict)
+  customer    Customer            @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  lines       InvoiceLine[]
+  dispatches  Dispatch[]
+  allocations PaymentAllocation[]
+}
+
+model InvoiceLine {
+  id             String  @id @default(cuid())
+  invoiceId      String
+  productId      String
+  description    String
+  hsnCode        String
+  quantity       Decimal @db.Decimal(20, 6)
+  unitPricePaisa BigInt
+  taxablePaisa   BigInt
+  taxRatePercent Decimal @db.Decimal(5, 2)
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+}
+
+model Dispatch {
+  id             String   @id @default(cuid())
+  dispatchNumber String   @unique
+  invoiceId      String
+  dispatchedAt   DateTime @default(now())
+  createdAt      DateTime @default(now())
+
+  invoice Invoice        @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  lines   DispatchLine[]
+}
+
+model DispatchLine {
+  id              String  @id @default(cuid())
+  dispatchId      String
+  inventoryItemId String
+  quantityBase    Decimal @db.Decimal(20, 6)
+
+  dispatch      Dispatch        @relation(fields: [dispatchId], references: [id], onDelete: Restrict)
+  inventoryItem InventoryItem   @relation(fields: [inventoryItemId], references: [id], onDelete: Restrict)
+  movements     StockMovement[]
+}
+
+model Payment {
+  id          String   @id @default(cuid())
+  customerId  String
+  amountPaisa BigInt
+  receivedAt  DateTime @default(now())
+  method      String?
+  reference   String?
+  createdAt   DateTime @default(now())
+
+  customer    Customer            @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  allocations PaymentAllocation[]
+}
+
+model PaymentAllocation {
+  id          String @id @default(cuid())
+  paymentId   String
+  invoiceId   String
+  amountPaisa BigInt
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+
+  @@unique([paymentId, invoiceId])
+}
+
+model StockAdjustment {
+  id          String   @id @default(cuid())
+  number      String   @unique
+  reason      String
+  createdById String
+  createdAt   DateTime @default(now())
+
+  lines     StockAdjustmentLine[]
+  createdBy User                  @relation(fields: [createdById], references: [id], onDelete: Restrict)
+}
+
+model StockAdjustmentLine {
+  id                String  @id @default(cuid())
+  adjustmentId      String
+  inventoryItemId   String
+  quantityDeltaBase Decimal @db.Decimal(20, 6)
+
+  adjustment    StockAdjustment @relation(fields: [adjustmentId], references: [id], onDelete: Restrict)
+  inventoryItem InventoryItem   @relation(fields: [inventoryItemId], references: [id], onDelete: Restrict)
+  movements     StockMovement[]
+
+  @@unique([adjustmentId, inventoryItemId])
+}
+
+model StockMovement {
+  id                        String       @id @default(cuid())
+  sourceKey                 String       @unique
+  inventoryItemId           String
+  kind                      MovementKind
+  quantityDeltaBase         Decimal      @db.Decimal(20, 6)
+  unitCostPaisaPerBase      Decimal?     @db.Decimal(20, 8)
+  occurredAt                DateTime     @default(now())
+  createdAt                 DateTime     @default(now())
+  actorId                   String
+  purchaseLineId            String?
+  productionRunId           String?
+  productionMaterialIssueId String?
+  productionOutputId        String?
+  dispatchLineId            String?
+  adjustmentLineId          String?
+  reversalOfId              String?      @unique
+  note                      String?
+
+  inventoryItem           InventoryItem            @relation(fields: [inventoryItemId], references: [id], onDelete: Restrict)
+  actor                   User                     @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  purchaseLine            PurchaseLine?            @relation(fields: [purchaseLineId], references: [id], onDelete: Restrict)
+  productionRun           ProductionRun?           @relation(fields: [productionRunId], references: [id], onDelete: Restrict)
+  productionMaterialIssue ProductionMaterialIssue? @relation(fields: [productionMaterialIssueId], references: [id], onDelete: Restrict)
+  productionOutput        ProductionOutput?        @relation(fields: [productionOutputId], references: [id], onDelete: Restrict)
+  dispatchLine            DispatchLine?            @relation(fields: [dispatchLineId], references: [id], onDelete: Restrict)
+  adjustmentLine          StockAdjustmentLine?     @relation(fields: [adjustmentLineId], references: [id], onDelete: Restrict)
+  reversalOf              StockMovement?           @relation("MovementReversal", fields: [reversalOfId], references: [id], onDelete: Restrict)
+  reversal                StockMovement?           @relation("MovementReversal")
+
+  @@index([inventoryItemId, occurredAt])
+  @@index([kind, occurredAt])
+}
+
+model AuditEvent {
+  id         String   @id @default(cuid())
+  entityType String
+  entityId   String
+  action     String
+  beforeData Json?
+  afterData  Json?
+  reason     String?
+  actorId    String
+  occurredAt DateTime @default(now())
+
+  actor User @relation(fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@index([entityType, entityId, occurredAt])
+}

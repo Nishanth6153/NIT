@@ -1,0 +1,45 @@
+{
+  "name": "order-to-audit",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Order-to-Audit internship prototype",
+  "scripts": {
+    "dev": "node node_modules/next/dist/bin/next dev",
+    "build": "node node_modules/next/dist/bin/next build",
+    "start": "node node_modules/next/dist/bin/next start",
+    "typecheck": "node node_modules/typescript/bin/tsc --noEmit",
+    "test": "node --test tests/*.test.mjs",
+    "db:generate": "node node_modules/prisma/build/index.js generate",
+    "db:validate": "node node_modules/prisma/build/index.js validate",
+    "db:migrate": "node node_modules/prisma/build/index.js migrate dev",
+    "db:deploy": "node node_modules/prisma/build/index.js migrate deploy",
+    "db:seed": "node node_modules/tsx/dist/cli.mjs scripts/seed.ts",
+    "benchmark:production": "node node_modules/tsx/dist/cli.mjs scripts/run-production-benchmark.ts",
+    "benchmark:sales": "node node_modules/tsx/dist/cli.mjs scripts/run-sales-benchmark.ts"
+  },
+  "dependencies": {
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "dotenv": "17.2.3",
+    "next": "^16.4.6",
+    "pg": "8.16.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "prisma": "7.10.1",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  },
+  "overrides": { "effect": "3.22.5" },
+  "allowScripts": {
+    "@prisma/client@7.10.1": true,
+    "@prisma/engines@7.10.1": true,
+    "esbuild@0.28.2": true,
+    "prisma@7.10.1": true
+  },
+  "type": "module"
+}
